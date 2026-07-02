@@ -26,7 +26,7 @@ MPPDEF  := -DAWCHIP=0x1817
 
 UAI := ./bin/uai
 
-.PHONY: all uai hello fbtest audio ledblink i2ctool v4l2cap v4l2probe camdiag camread cammpp campreview camcc nncls clean \
+.PHONY: all uai hello fbtest audio ledblink i2ctool webserv deploy-webserv v4l2cap v4l2probe camdiag camread cammpp campreview camcc nncls clean \
         deploy deploy-fb deploy-audio deploy-ledblink deploy-i2ctool deploy-wifi deploy-cammpp deploy-preview preview-start preview-stop \
         deploy-camcc camcc-start camcc-stop deploy-nncls nnload nnaprobe deploy-nnaprobe \
         nna-cifar10 deploy-nna-cifar10 nnacam deploy-nnacam monitor term
@@ -90,6 +90,18 @@ bin/campreview: src/campreview.c | bin
 camcc: bin/camcc
 bin/camcc: src/camcc.c | bin
 	$(CROSS) $(CROSSFLAGS) $(MPPDEF) $(MPPINC) -o $@ $< -ldl -lpthread
+
+# Board web server: status page + camera snapshot over HTTP :8080.
+# MPP camera resolved at runtime via dlopen; tiny_jpeg vendored (public domain).
+webserv: bin/webserv
+bin/webserv: src/webserv.c | bin
+	$(CROSS) $(CROSSFLAGS) $(MPPDEF) $(MPPINC) -Ivendor/tiny_jpeg -o $@ $< -ldl -lpthread
+
+deploy-webserv: webserv
+	adb shell "kill \$$(pidof webserv) 2>/dev/null; true"   # push over a running binary = ETXTBSY
+	adb push bin/webserv /tmp/webserv
+	adb shell "chmod +x /tmp/webserv"
+	@echo 'run: adb shell "LD_LIBRARY_PATH=/usr/lib/eyesee-mpp:/usr/lib /tmp/webserv -d"   (self-daemonizes; log /tmp/webserv.log)'
 
 # NPU CNN inference: dlopen the board's libmaix_nn.so (AWNN), run forward
 nncls: bin/nncls
@@ -230,6 +242,6 @@ term: uai
 	$(UAI) term
 
 clean:
-	rm -f bin/uai bin/hello bin/fbtest bin/audio bin/ledblink bin/i2ctool \
+	rm -f bin/uai bin/hello bin/fbtest bin/audio bin/ledblink bin/i2ctool bin/webserv \
 	      bin/v4l2cap bin/v4l2probe bin/camdiag bin/camread bin/cammpp bin/campreview \
 	      bin/camcc bin/nncls bin/nnaprobe bin/nna_cifar10 bin/nnacam
