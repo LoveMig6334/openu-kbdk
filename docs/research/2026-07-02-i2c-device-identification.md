@@ -66,6 +66,69 @@ Facts from the leaflet's component table (ตารางที่ 1) + photos:
 | 0x62 | **MSA311 accelerometer** | leaflet says "MSA301 or equivalent"; MSA301 sits at 0x26 (absent), its sibling MSA311 sits at fixed **0x62** | reg 0x01 (part ID) = `0x13`; XYZ axis regs 0x02–0x07 vary with board orientation |
 | 0x48 | LM75/TMP102 temp, ADS1115 ADC, PCF8591 ADC, or something else | 0x48 is the classic temp/ADC address; NOT in the official parts list | LM75: reg2 `4b 00`, reg3 `50 00`; TMP102: reg1 `60 a0`; ADS1115: reg1 `85 83`; PCF8591: no register semantics |
 
-## Fingerprint results
+## Fingerprint results (on hardware, 2026-07-02)
 
-(Filled in by the fingerprinting session — see next section.)
+### 0x51 = **PCF8563-compatible RTC** — CONFIRMED
+
+Two dumps of regs 0x00–0x0F, 2 s apart:
+
+```
+00: 08 00 b0 16 10 30 02 03 02 80 80 80 80 80 03 00
+00: 08 00 b2 16 10 30 02 03 02 80 80 80 80 80 03 00
+```
+
+- Reg 0x02 = `b0` → `b2`: VL flag (bit 7) set + BCD seconds 30 → 32, **ticking
+  at exactly 1 Hz**. Regs 0x03–0x08 are valid BCD min/hour/day/weekday/month/year.
+- Regs 0x09–0x0D = `0x80` (alarm AE bits set = alarms disabled), 0x0E/0x0F =
+  CLKOUT/timer — the exact PCF8563 register layout.
+- VL=1 means the clock lost power at some point and holds a bogus date (year
+  '02): the CR1220 slot is likely empty or the cell is flat, and nothing in this
+  MaixPy-based rootfs sets the clock. Writing the time (regs 0x02–0x08) clears it.
+
+### 0x62 = **MSA311 accelerometer** — CONFIRMED
+
+- Reg 0x01 (part ID) = `0x13` — the MSA-family ID, at MSA311's fixed address
+  0x62 (MSA301 would sit at 0x26, which is absent). Resolves the leaflet's
+  "MSA301 or equivalent".
+- XYZ data regs 0x02–0x07 = `a0 ef 60 10 50 10` — a stable gravity vector
+  consistent with the board's resting orientation.
+- The board's own `/root/app/msa311.py` is a driver for exactly this part.
+
+### 0x48 = **unidentified MCU-like device** — NOT CONFIRMED (needs schematic/chip marking)
+
+Evidence gathered (all responses, not identities):
+
+- ACKs reliably on scan; plain (no-pointer) reads return `0x00`.
+- Register-style reads return all `0x00` across 0x00–0xFF **except** a volatile
+  window at 0x50–0x5F whose contents differ between back-to-back identical
+  reads (`04 00 50 00 04 …`, then `… 1f 05 20 00 18 12`, then `01 … 0c …`) —
+  live/response data, not a register map.
+- Rules out by register signature: LM75 (no temp/Thyst/Tos), TMP102 (no
+  `60 a0` config), ADS1115 (no `85 83` config), PCF8591 (not a repeating ADC
+  stream), INA219 (no `39 9f` config), LM73 (no `01 90` ID at reg 0x04).
+- INEX's **iKB-1** I/O co-processor uses this exact address (0x48) — the
+  board carries the vendor driver `/root/app/iKB1.py` (`IKB_1_ADDR = 0x48`),
+  *but* that driver targets `/dev/i2c-2` (the external KB-CHAIN bus), and
+  speaking the iKB-1 command protocol to bus-1 0x48 (reset, ADC-read commands
+  via the board's own `pylibi2c`) returned only zeros.
+- Best hypothesis: a carrier-board MCU/co-processor with a command protocol
+  (iKB-1-compatible or KidBright-specific — possibly serving the digital I/O
+  ports or the S1/S2 buttons). **Next step: read the physical chip marking on
+  the carrier PCB / obtain the carrier schematic.**
+
+### Protocol caution learned (bake into future probing)
+
+For command-protocol devices (`iaddr_bytes=0` style, like the iKB-1), a
+"register dump" is **not read-only**: the register-pointer byte is interpreted
+as a command. `i2ctool dump`'s row-pointer writes sent bytes 0x00–0xF0 to the
+0x48 device (0x00 = iKB-1 reset, benign; no visible side effects observed).
+Prefer plain reads / documented ID commands when probing unknown chips that
+may be MCUs.
+
+### Rootfs note
+
+This board runs what is essentially the stock **Sipeed MaixPy3 (M2Dock) image**
+(`/home/startup.py` is the MaixPy QR splash) — not a KidBright-specific OS
+image. The KidBright layer on this unit lives in `/root/app/` (iKB1, MSA311,
+**paho-mqtt + NETPIE client** — relevant to future MQTT work) and the generic
+M2Dock DT explains why no carrier chip is declared in the device tree.
