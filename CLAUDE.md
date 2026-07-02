@@ -263,8 +263,9 @@ Capability status against the goal (all "raw ioctl/mmap, no vendor lib" except w
 | --- | --- | --- |
 | **Screen** (framebuffer) | ✅ done | `fbtest.c` — `FBIOGET_*` + mmap. Self-contained. |
 | **Camera** | ✅ live preview on panel (raw + colour-corrected) | Standard V4L2 is unavailable here (`QBUF`/`DQBUF`/`QUERYBUF` ENOTTY — see `camdiag.c`); capture goes through Allwinner **MPP**. `cammpp.c` pulls NV21M frames (Y+VU phys/virt addrs, for processing); `campreview.c` shows the live camera on the 240×240 LCD via `AW_MPI_SYS_Bind(VI→VO)` (zero-copy hardware path); `camcc.c` is the colour-corrected CPU-path preview (MPP capture → per-pixel white-balance/saturation → `/dev/fb0`). All dlopen the board's `.so`; headers vendored under `vendor/eyesee-mpp/`. Raw colour is ISP-3A-limited (green/flat: near-white pixels converge to **U≈119 / V≈139** vs neutral 128, saturation ≈16); the proper fix is baked in `libisp.so`, but `camcc` neutralises it in software (U+9 / V−11, sat×1.6 — see the `camcc.c` note below). |
-| **GPIO** (chardev) | ✅ first program (`ledblink.c`); board LED pin unconfirmed | Raw `/dev/gpiochipN` `GPIO_V2_*` ioctl with an automatic v1 `GPIO_GET_LINEHANDLE` fallback (the 4.9 kernel predates the GPIO_V2 uABI, which landed in 5.10). Chips: `/dev/gpiochip1` = main PIO (PA–PI, base 0), `/dev/gpiochip0` = R_PIO/PL bank (base 352). **No discrete GPIO LED in the running M2Dock device tree** (no `gpio-leds` node, empty `/sys/class/leds`, every output pin is a known non-LED function — camera reset/pwdn, wlan, LCD); `ledblink.c` ships safe placeholder defaults (`gpiochip1` line 0) + a `[chip] [line]` argv sweep for the on-hardware test. See `docs/research/2026-06-21-led-gpio-investigation.md`. |
-| **I²C / SPI** | ✅ ready | UAPI headers present (`linux/i2c-dev.h`, `linux/spi/spidev.h`); same raw-ioctl approach. Not yet written. (Board buttons are **analog** via `sunxi-gpadc0`/`event0`, not GPIO.) |
+| **GPIO** (chardev) | ✅ first program (`ledblink.c`); **no onboard LED — confirmed on hardware 2026-07-02** | Raw `/dev/gpiochipN` `GPIO_V2_*` ioctl with an automatic v1 `GPIO_GET_LINEHANDLE` fallback (the 4.9 kernel predates the GPIO_V2 uABI, which landed in 5.10). Chips: `/dev/gpiochip1` = main PIO (PA–PI, base 0), `/dev/gpiochip0` = R_PIO/PL bank (base 352, exposes **PL0–PL5**, all unclaimed). **The board has NO software-controllable LED** (verdict from the interactive on-hardware hunt): the white "LED" in the carrier's LED/TX/RX/SCL/SDA indicator column is an always-on rail indicator; TX/RX are hardwired UART-activity lights (blink TX by writing `/dev/ttyS0`); no V831 pin or the 0x48 I²C MCU drives it. `ledblink.c`'s use here is **external** LEDs on free pins — PH13/PH14/PH15 (= `gpiochip1` lines 237/238/239), PC0–11, PD9–17/22, PF6, PH6–8, PI3/4 are all confirmed unclaimed. See `docs/research/2026-06-21-led-gpio-investigation.md`. |
+| **I²C** | ✅ done (`i2ctool.c`) | Raw `/dev/i2c-N` via `I2C_RDWR` combined transactions (write reg pointer + repeated-START read), no libs: `i2ctool scan|dump|read|write`. Scan **read-probes** (never SMBus quick-write — it can corrupt parts). Verified on hardware; used to identify the bus-1 chips (see inventory). Caution: for command-protocol MCUs (`iaddr_bytes=0` style, e.g. iKB-1) a register `dump` is NOT read-only — the pointer byte is a command. `make i2ctool` / `make deploy-i2ctool`. |
+| **SPI** | ✅ ready | UAPI header present (`linux/spi/spidev.h`, `/dev/spidev1.0`); same raw-ioctl approach. Not yet written — nothing known wired to it. (Board buttons are **analog** via `sunxi-gpadc0`/`event0`, not GPIO.) |
 | **Audio** | ✅ working | `audio.c` — raw `SNDRV_PCM_IOCTL_*` on `/dev/snd/pcmC0D0{p,c}`, no alsa-lib. `probe`/`tone`/`play`/`rec`, all verified on hardware. Codec: playback 1–2 ch, capture mono-only, S16_LE/S24_LE, 8k–192k Hz. |
 | **NPU** (the "µAI") | ✅ CNN inference runs **on the NPU** from userspace (no kernel driver) | The V831 NPU is a customised **NVIDIA NVDLA `nv_small`** core. **Two working paths.** (1) *CPU/AWNN*: the board ships `libmaix_nn.so` (AWNN, a quantized-**ncnn** fork; `.param`+`.bin`, `7767517` magic); `nncls.c` dlopen's it and runs `fe_res18` (~31 ms/inf) — but it `open(/dev/nna)`-fails and falls back to **CPU** because this rootfs's kernel was built **without `CONFIG_SUNXI_NNA`** (no `nna_sunxi.ko`; DT node `nna@02400000` *is* present + `okay`). (2) *NPU/userspace*: drive the NVDLA core directly via `/dev/mem` (regs `0x2400000`, CCU `0x3001000`) + `/dev/ion` + `/dev/cedar_dev` — **no kernel module needed**. `make nnaprobe` proves the regs respond; `make nna-cifar10` runs a 4-conv CNN on the NPU (classifies the test image "ship : 127", verified). Built from vendored **GPLv3** `third_party/v831-npu/` (mtx512). See `docs/superpowers/specs/2026-06-08-npu-cnn-runtime-design.md`. **kbdk now compiles trained models to the NPU** (`runtime: "nvdla"` packs — see the NVDLA runtime note in the kbdk facts list): npu_slim @64² = 1.9 ms/inf, byte-exact vs the host int8 simulation. |
 
@@ -323,14 +324,19 @@ Re-probe with `./bin/uai exec "..."` rather than trusting this if a board revisi
 | **Camera** | **OV2685** 2 MP, MIPI CSI via sunxi-VIN, driver `ov2685_mipi` bound at **I²C-1 0x3c**, node `/dev/video0` (`video1` = 2nd VIN node). Drivers `ov7251_mipi`/`ov9732_mipi`/`sp2305_mipi` also loaded but unconnected (BSP supports swapping the sensor). |
 | **Wi-Fi** | **Realtek RTL8189FS** SDIO 802.11 b/g/n, driver `8189fs`, interfaces `wlan0` + `wlan1`. No Ethernet. |
 | **Audio** | One ALSA card, playback `pcmC0D0p` + capture `pcmC0D0c` → built-in codec (speaker out + mic in). |
-| **I²C** | `/dev/i2c-1`: camera @0x3c (bound) + unidentified devices at 0x48, 0x51, 0x62 (no driver attached — likely RTC + a sensor). `/dev/i2c-2`: present, empty. |
+| **I²C** | `/dev/i2c-1`: camera @0x3c (bound), **PCF8563 RTC @0x51** (confirmed: 1 Hz BCD tick; CR1220 slot on carrier, VL flag set = clock unset), **MSA311 accelerometer @0x62** (confirmed: part-ID 0x13), **unidentified MCU-like device @0x48** (all-zero regs + volatile 0x50–0x5F response window; not LM75/TMP102/ADS1115/PCF8591/INA219/LM73; iKB-1 protocol silent — needs chip marking/schematic). `/dev/i2c-2`: empty — likely the external GROVE/KB-CHAIN port bus. See `docs/research/2026-07-02-i2c-device-identification.md`. |
 | **SPI** | `/dev/spidev1.0` |
 | **Analog in** | `sunxi-gpadc0` GPADC, exposed as input `event0` (board buttons / light input) |
 | **Console** | UART 115200 8N1 — the only host link (how `uai` reaches the board) |
 
-The 0x48 / 0x51 / 0x62 I²C parts have no kernel driver bound, so their exact part numbers
-are unconfirmed; a device-tree dump (`/proc/device-tree`, pipe through `tr -d '\0'` over serial)
-would name them definitively.
+The I²C parts were identified on hardware 2026-07-02 (the device tree names none of
+them — the enabled twi nodes have no children, because this rootfs is essentially the
+stock Sipeed M2Dock/MaixPy image and the chips are KidBright-carrier parts): 0x51 =
+PCF8563 RTC, 0x62 = MSA311 accelerometer, 0x48 = an MCU-like command-protocol device
+still needing its chip marking or the carrier schematic. The board is physically a
+**carrier PCB + Sipeed MAIX-II module**; the KidBright vendor layer on this unit lives
+in `/root/app/` (iKB1.py for the external KB-CHAIN I/O chip, msa311.py, plus a vendored
+paho-mqtt + NETPIE client — relevant to future MQTT work).
 
 ## Board-side programs (hardware notes)
 
@@ -358,6 +364,20 @@ facts learned by trial:
   tree declares **no discrete GPIO LED**, so confirm the pin on hardware (per the GPIO
   capability row + `docs/research/2026-06-21-led-gpio-investigation.md`) and never
   default to the camera reset/power-down lines. `make ledblink` / `make deploy-ledblink`.
+  **Resolved 2026-07-02: the board has no software-controllable onboard LED** (the
+  "LED"-labeled indicator is an always-on rail light) — the tool is for external LEDs
+  on the free pins listed in the GPIO capability row.
+- `i2ctool.c` — **raw I²C** (`/dev/i2c-N`, no libs): `scan | dump BUS ADDR [FIRST LAST] |
+  read BUS ADDR REG [N] | write BUS ADDR REG BYTE...` (hex or decimal args; rc composes
+  with `uai`/`kbdk exec`). Register access is one `I2C_RDWR` **combined transaction**
+  (pointer write + repeated-START read) — what register-addressed RTCs/sensors require;
+  plain write-then-read with a STOP between is wrong for some parts. `scan` probes with
+  a **1-byte read**, never SMBus quick-write (which can corrupt e.g. EEPROM write
+  latches). Rows that NAK dump as `--`. Gotcha learned on this board: a command-protocol
+  MCU (iKB-1 style, no register addressing) interprets `dump`'s row-pointer bytes as
+  commands — prefer plain reads/documented ID commands when probing unknown chips.
+  Identified the bus-1 inventory (PCF8563 @0x51, MSA311 @0x62; 0x48 still unknown —
+  `docs/research/2026-07-02-i2c-device-identification.md`).
 - `v4l2probe.c` / `v4l2cap.c` — the camera is an OV2685 behind the Allwinner sunxi-vin
   pipeline on `/dev/video0` (a **multi-planar** node; `capabilities=0x85201000` =
   STREAMING|READWRITE|MPLANE, though per-node `device_caps` under-reports to `0x00200000`).

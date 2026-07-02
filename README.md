@@ -115,8 +115,9 @@ The NPU is single-tenant — stop `kbrun` before running the parity/verify scrip
 | **NPU — your own models** | `kbdk` + `nna_runner` | trained classifier/detector compiled to an NVDLA job, run on the NPU from userspace (no kernel driver); 1.9 ms/inf cls, 3 ms/inf det, byte-exact vs host sim |
 | **NPU — raw CNN** | `nna-cifar10`, `nnaprobe` | hand-built CNN on the NPU via `/dev/mem`+`/dev/ion`+`/dev/cedar_dev` (GPLv3 `third_party/v831-npu`); `nnaprobe` = read-only bring-up probe |
 | **CNN inference (CPU/AWNN)** | `nncls`, `nnacam` | board's `libmaix_nn.so` (quantized-ncnn fork); `nnacam` = live camera → ImageNet ResNet-18 label on the LCD (~80 ms/inf, runs on CPU as this kernel lacks the NPU driver) |
-| **GPIO (LED)** | `ledblink` | blink an LED via the raw `/dev/gpiochip` `GPIO_V2` chardev ioctl (auto v1 fallback for the 4.9 kernel). LED pin unconfirmed on this unit — no discrete GPIO LED in the device tree; ships safe placeholder defaults + a `[chip] [line]` sweep (see `docs/research/2026-06-21-led-gpio-investigation.md`) |
-| I²C / SPI / buttons | — | UAPI headers present; not yet written (buttons are analog via `sunxi-gpadc0`, not GPIO) |
+| **GPIO (LED)** | `ledblink` | blink an (external) LED via the raw `/dev/gpiochip` `GPIO_V2` chardev ioctl (auto v1 fallback for the 4.9 kernel). Confirmed on hardware: the board has **no software-controllable onboard LED** (the "LED"-labeled indicator is an always-on rail light; TX/RX are hardwired UART-activity lights) — use the free pins (e.g. PH13/PH14/PH15 = `gpiochip1` 237/238/239); see `docs/research/2026-06-21-led-gpio-investigation.md` |
+| **I²C** | `i2ctool` | raw `/dev/i2c-N` via `I2C_RDWR` combined transactions — `scan`/`dump`/`read`/`write`, read-probe scanning (no quick-write). Identified the bus-1 chips: PCF8563 RTC @0x51, MSA311 accelerometer @0x62, camera @0x3c, plus an unidentified MCU-like device @0x48 (`docs/research/2026-07-02-i2c-device-identification.md`) |
+| SPI / buttons | — | UAPI header present; not yet written (buttons are analog via `sunxi-gpadc0`, not GPIO) |
 
 ## Board facts
 - SoC **Allwinner V831** (`sun8iw19p1`), Cortex-A7 armv7l hard-float NEON/VFPv4,
@@ -137,6 +138,7 @@ kidbright-uai/
 │   ├── fbtest.c                   # framebuffer probe + test pattern (screen)
 │   ├── audio.c                    # raw-ioctl ALSA: probe / tone / play / rec
 │   ├── ledblink.c                 # GPIO LED blink (raw /dev/gpiochip GPIO_V2 chardev ioctl)
+│   ├── i2ctool.c                  # raw I²C scan/dump/read/write (/dev/i2c-N, I2C_RDWR)
 │   ├── v4l2probe.c  v4l2cap.c     # V4L2 recon (proved standard streaming is unavailable)
 │   ├── camdiag.c    camread.c     # V4L2 buffer-ABI + read() diagnostics
 │   ├── cammpp.c                   # MPP camera capture (one NV21M frame; can dump raw to a file)
@@ -179,6 +181,7 @@ make            # bin/uai (host) + bin/hello + bin/fbtest + bin/audio (board)
 make uai        # just the host serial tool
 make fbtest     # screen test    | make audio  # audio tool
 make ledblink   # GPIO LED blink (board)
+make i2ctool    # raw I²C scan/dump/read/write (board)
 make cammpp     # camera capture | make campreview  # live preview (raw colour)
 make camcc      # colour-corrected live preview
 make clean
@@ -236,15 +239,30 @@ make deploy-audio
 ## GPIO (LED)
 `ledblink.c` blinks an LED via the raw `/dev/gpiochip` chardev ioctl — `GPIO_V2`
 with an automatic v1 (`GPIO_GET_LINEHANDLE`) fallback for the board's 4.9 kernel.
-**Caveat:** the running device tree declares no discrete software-controllable GPIO
-LED (no `gpio-leds` node, empty `/sys/class/leds`), so the program ships safe
-placeholder pin defaults and takes the chip/line as arguments for an on-hardware
-sweep — read `docs/research/2026-06-21-led-gpio-investigation.md` before driving a
-pin (never the camera reset/power-down lines).
+**Confirmed on hardware (2026-07-02): the board has no software-controllable onboard
+LED.** The white "LED" in the carrier's indicator column is an always-on rail light,
+and TX/RX are hardwired UART-activity LEDs (blink TX by writing to `/dev/ttyS0`).
+Use `ledblink` for an **external** LED on a free pin — PH13/PH14/PH15
+(= `gpiochip1` lines 237/238/239) and others are confirmed unclaimed; details in
+`docs/research/2026-06-21-led-gpio-investigation.md` (never drive the camera
+reset/power-down lines).
 ```sh
 make deploy-ledblink
-./bin/uai exec "/tmp/ledblink"                    # placeholder pin (gpiochip1 line 0)
-./bin/uai exec "/tmp/ledblink /dev/gpiochip1 17"  # sweep a candidate line
+./bin/uai exec "/tmp/ledblink /dev/gpiochip1 238 500 6"  # external LED on PH14
+```
+
+## I²C
+`i2ctool.c` talks straight to `/dev/i2c-N` with `I2C_RDWR` combined transactions
+(register-pointer write + repeated-START read) — no i2c-tools, no SMBus quick-write
+probing (scan uses a harmless 1-byte read). On this board it identified the bus-1
+inventory: OV2685 camera @0x3c, **PCF8563 RTC @0x51**, **MSA311 accelerometer
+@0x62**, and an MCU-like device @0x48 still awaiting identification
+(`docs/research/2026-07-02-i2c-device-identification.md`).
+```sh
+make deploy-i2ctool
+./bin/uai exec "/tmp/i2ctool scan 1"              # address map of bus 1
+./bin/uai exec "/tmp/i2ctool dump 1 0x51 0 0x0f"  # PCF8563 time registers (BCD)
+./bin/uai exec "/tmp/i2ctool read 1 0x62 0x01"    # MSA311 part ID -> 13
 ```
 
 ## Camera
