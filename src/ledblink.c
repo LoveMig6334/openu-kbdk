@@ -28,6 +28,14 @@
  *   - LED_ACTIVE_LOW defaults to 0 (on = drive high); flip to 1 if the LED
  *     sinks to the pin (on = drive low).
  *
+ * 2026-07-02 VERDICT (on-hardware hunt, user watching): the KidBright µAI has
+ * NO software-controllable onboard LED. The white "LED" in the LED/TX/RX/SCL/SDA
+ * indicator column is an always-on rail indicator (survives UART unplug; not any
+ * V831 GPIO — every free pin reads low — and not the 0x48 I²C MCU). TX/RX are
+ * hardwired UART activity lights. This tool's real use here is blinking an
+ * EXTERNAL LED on a free pin (e.g. PH13/PH14/PH15 = gpiochip1 lines 237/238/239,
+ * all confirmed unclaimed). See docs/research/2026-06-21-led-gpio-investigation.md.
+ *
  * HOW TO CONFIRM ON HARDWARE (a human with eyes on the board — see the report's
  * "SAFE step-by-step procedure"): pick a candidate line that is NOT in the
  * avoid-list (117/144/145/228/229) and is GPIO-muxed (check

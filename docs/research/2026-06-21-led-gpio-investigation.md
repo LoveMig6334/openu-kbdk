@@ -274,3 +274,41 @@ unsafe outcome the task guarded against.
 - If the KidBright firmware/CodeBlock exposes an "LED" block, capturing what pin/PWM
   it drives (e.g. strace/ltrace of the vendor stack, or reading the CodeBlock board
   JSON) would resolve this definitively.
+
+---
+
+## 2026-07-02 follow-up — on-hardware LED hunt (user watching the board): RESOLVED as always-on indicator
+
+The physical KidBright µAI carrier has a column of five indicator LEDs
+silkscreened **`LED TX RX SCL SDA`** (next to the yellow KB-CHAIN/UART
+connector; visible in the official INEX leaflet photos). Interactive session
+with the user watching the board while the host drove it:
+
+| test | result |
+| --- | --- |
+| ~20 s burst out the console UART TX (`cat /proc/cpuinfo > /dev/ttyS0` loop) | **TX LED turns solid on** (activity indicator at sustained throughput); "LED" unchanged |
+| host→board serial upload (`uai push`, both directions active via echo) | **TX and RX flicker**; "LED" stays solidly on |
+| read-only sweep: all main-PIO output-muxed pins (func==1) re-checked | only the known claimed lines (PE16/PE17 camera, PH4 wlan, PH5/PD21 LCD) — unchanged from the June table |
+| R_PIO bank probed (`/sys/kernel/debug/pinctrl/r_pio`): **PL0–PL5, all unclaimed** | all hi-Z inputs reading **0** — nothing drives the LED from PL |
+| input-probe of every free/disabled pin (PC0–11, PD0/9–17/22, PE1, PF6, PH6–8, PH13–15, PI3/4 via sysfs export/read/unexport) | **none floats high** — no V831 line consistent with a lit LED |
+| iKB-1-protocol pin sweep on the bus-1 0x48 MCU (`[0x08+pin, v]`, all 8 pins) | no reaction |
+| USB-UART cable unplugged (OTG/adb still connected) | **"LED" stays lit** — powered from the board rail |
+
+**Verdict:** the white "LED" is an **always-on board-rail indicator** (a
+power-style light in the comm-indicator column). It is not software-
+controllable by any discoverable path: not a UART activity light (TX/RX are
+separate, confirmed), not any V831 GPIO (all outputs claimed by non-LED
+functions; every free pin reads low), not the unidentified I²C MCU at 0x48
+(vendor-protocol pin writes do nothing). The original "blinks during upload"
+observation was the adjacent **TX/RX** activity pair.
+
+**Consequences (final, unless a schematic proves otherwise):**
+- `ledblink.c` keeps its safe placeholder defaults; its real use on this board
+  is driving *external* LEDs wired to the free GPIO pins (PH13/PH14/PH15 etc.
+  — all confirmed unclaimed and safely sweepable via sysfs/chardev).
+- The software-drivable lights on the board are the **LCD backlight**
+  (`pwmchip0`/pwm1) and, indirectly, the **TX/RX activity LEDs** (write to
+  `/dev/ttyS0` to blink TX).
+- The 2026-07-02 I²C session (docs/research/2026-07-02-i2c-device-identification.md)
+  identified the neighbours while it was at it: 0x51 = PCF8563 RTC (CR1220
+  slot), 0x62 = MSA311 accelerometer, 0x48 = unidentified MCU-like device.
