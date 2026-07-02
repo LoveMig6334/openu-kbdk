@@ -1,0 +1,20 @@
+#!/bin/sh
+# udhcpc hook for /usr/bin/wifi — applies the DHCP lease. Deployed to
+# /usr/bin/wifi-dhcp.script by `make deploy-wifi`.
+[ -n "$1" ] || exit 1
+case "$1" in
+deconfig)
+    ifconfig "$interface" 0.0.0.0
+    ;;
+bound|renew)
+    ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}"
+    if [ -n "$router" ]; then
+        route del default 2>/dev/null
+        route add default gw "$router"
+    fi
+    if [ -n "$dns" ]; then
+        for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
+    fi
+    ;;
+esac
+exit 0

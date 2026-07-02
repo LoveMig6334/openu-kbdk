@@ -27,7 +27,7 @@ MPPDEF  := -DAWCHIP=0x1817
 UAI := ./bin/uai
 
 .PHONY: all uai hello fbtest audio ledblink i2ctool v4l2cap v4l2probe camdiag camread cammpp campreview camcc nncls clean \
-        deploy deploy-fb deploy-audio deploy-ledblink deploy-i2ctool deploy-cammpp deploy-preview preview-start preview-stop \
+        deploy deploy-fb deploy-audio deploy-ledblink deploy-i2ctool deploy-wifi deploy-cammpp deploy-preview preview-start preview-stop \
         deploy-camcc camcc-start camcc-stop deploy-nncls nnload nnaprobe deploy-nnaprobe \
         nna-cifar10 deploy-nna-cifar10 nnacam deploy-nnacam monitor term
 all: uai hello fbtest audio
@@ -177,6 +177,16 @@ deploy-ledblink: ledblink
 deploy-i2ctool: i2ctool
 	$(UAI) push bin/i2ctool /tmp/i2ctool && $(UAI) exec "chmod +x /tmp/i2ctool"
 	@echo 'run: ./bin/uai exec "/tmp/i2ctool scan 1"'
+
+# Board WiFi helper (wraps the stock wpa_supplicant + udhcpc; 2.4 GHz only).
+# Credentials are runtime args: adb shell '/mnt/UDISK/kbdk/wifi join "SSID" "PSK"'
+# Installs to /mnt/UDISK/kbdk (vfat, rw, persistent — where kbrun lives): the
+# rootfs ext4 is aborted-read-only (recorded fs errors, rw remount refused).
+deploy-wifi:
+	adb shell "mkdir -p /mnt/UDISK/kbdk"
+	adb push board/wifi.sh /mnt/UDISK/kbdk/wifi
+	adb push board/wifi-dhcp.script /mnt/UDISK/kbdk/wifi-dhcp.script
+	adb shell "chmod +x /mnt/UDISK/kbdk/wifi /mnt/UDISK/kbdk/wifi-dhcp.script; /mnt/UDISK/kbdk/wifi status"
 
 deploy-cammpp: cammpp
 	$(UAI) push bin/cammpp /tmp/cammpp && $(UAI) exec "chmod +x /tmp/cammpp"
