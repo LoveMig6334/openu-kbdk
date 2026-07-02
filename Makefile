@@ -26,8 +26,8 @@ MPPDEF  := -DAWCHIP=0x1817
 
 UAI := ./bin/uai
 
-.PHONY: all uai hello fbtest audio ledblink v4l2cap v4l2probe camdiag camread cammpp campreview camcc nncls clean \
-        deploy deploy-fb deploy-audio deploy-ledblink deploy-cammpp deploy-preview preview-start preview-stop \
+.PHONY: all uai hello fbtest audio ledblink i2ctool v4l2cap v4l2probe camdiag camread cammpp campreview camcc nncls clean \
+        deploy deploy-fb deploy-audio deploy-ledblink deploy-i2ctool deploy-cammpp deploy-preview preview-start preview-stop \
         deploy-camcc camcc-start camcc-stop deploy-nncls nnload nnaprobe deploy-nnaprobe \
         nna-cifar10 deploy-nna-cifar10 nnacam deploy-nnacam monitor term
 all: uai hello fbtest audio
@@ -56,6 +56,12 @@ bin/audio: src/audio.c | bin
 # Pin defaults are SAFE PLACEHOLDERS — see docs/research/2026-06-21-led-gpio-investigation.md.
 ledblink: bin/ledblink
 bin/ledblink: src/ledblink.c | bin
+	$(CROSS) $(CROSSFLAGS) -o $@ $<
+
+# Raw I2C via /dev/i2c-N I2C_RDWR ioctls (scan/dump/read/write, no vendor lib).
+# Read-probe scanning on purpose — SMBus quick-write probing can corrupt parts.
+i2ctool: bin/i2ctool
+bin/i2ctool: src/i2ctool.c | bin
 	$(CROSS) $(CROSSFLAGS) -o $@ $<
 
 # Camera diagnostics (V4L2 recon — proved standard streaming is unavailable here)
@@ -168,6 +174,10 @@ deploy-ledblink: ledblink
 	$(UAI) push bin/ledblink /tmp/ledblink && $(UAI) exec "chmod +x /tmp/ledblink"
 	@echo 'run: ./bin/uai exec "/tmp/ledblink /dev/gpiochip1 <line> 500 6"'
 
+deploy-i2ctool: i2ctool
+	$(UAI) push bin/i2ctool /tmp/i2ctool && $(UAI) exec "chmod +x /tmp/i2ctool"
+	@echo 'run: ./bin/uai exec "/tmp/i2ctool scan 1"'
+
 deploy-cammpp: cammpp
 	$(UAI) push bin/cammpp /tmp/cammpp && $(UAI) exec "chmod +x /tmp/cammpp"
 	@echo 'run: ./bin/uai exec "LD_LIBRARY_PATH=/usr/lib/eyesee-mpp:/usr/lib /tmp/cammpp 320x240"'
@@ -210,6 +220,6 @@ term: uai
 	$(UAI) term
 
 clean:
-	rm -f bin/uai bin/hello bin/fbtest bin/audio bin/ledblink \
+	rm -f bin/uai bin/hello bin/fbtest bin/audio bin/ledblink bin/i2ctool \
 	      bin/v4l2cap bin/v4l2probe bin/camdiag bin/camread bin/cammpp bin/campreview \
 	      bin/camcc bin/nncls bin/nnaprobe bin/nna_cifar10 bin/nnacam
